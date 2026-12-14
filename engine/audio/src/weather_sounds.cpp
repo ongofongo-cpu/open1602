@@ -114,21 +114,6 @@ annokit::audio::Pcm thunder(std::uint32_t variant, bool near) {
         env *= std::min(1.0F, (6.0F - t) / 0.5F);
         s[i] = lp2 * env;
     }
-    if (near) {
-        // The crack of a close strike: a burst of bright noise in the first fraction of a second.
-        const float crack_low = low_pass(4000.0F);
-        float f = 0.0F;
-        float loudest = 0.0F;
-        for (const float v : s) {
-            loudest = std::max(loudest, std::fabs(v));
-        }
-        const float level = 3.0F * loudest;  // filtered noise peaks at about a third of its level
-        for (std::size_t i = 0; i < kWeatherRate / 4; ++i) {
-            const float t = static_cast<float>(i) / static_cast<float>(kWeatherRate);
-            f += crack_low * (white(random) - f);
-            s[i] += level * f * std::exp(-t / 0.05F) * std::min(1.0F, t / 0.003F);
-        }
-    }
     return to_pcm(s, 0.9F);
 }
 
