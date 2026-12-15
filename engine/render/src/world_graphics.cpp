@@ -334,11 +334,13 @@ annokit::core::Result<WorldGraphics> load_world_graphics(const assets::GameDirec
         }
     }
     if (!options.lit_sprites.empty()) {
-        auto source = std::make_unique<WindowLightSource>(*pointers.front(), options.lit_sprites,
-                                                          options.dark_glass_sprites, WindowRules{}, large,
-                                                          large != nullptr ? 1U << static_cast<unsigned>(zoom) : 1U);
+        auto source = std::make_unique<WindowLightSource>(
+            *pointers.front(), options.lit_sprites, options.dark_glass_sprites, WindowRules{}, large,
+            large != nullptr ? 1U << static_cast<unsigned>(zoom) : 1U, options.painted_light_sprites);
         window_lights = source.get();
         sources.push_back(std::move(source));
+        pointers.push_back(sources.back().get());
+        sources.push_back(std::make_unique<FireGlowSource>(zoom));
         pointers.push_back(sources.back().get());
     }
     // The terrain in the colours of the season (Open1602); what is made from it above keeps its own.
@@ -383,7 +385,7 @@ annokit::core::Result<WorldGraphics> load_world_graphics(const assets::GameDirec
     if (!atlas) {
         return atlas.error();
     }
-    WorldGraphics g{std::move(atlas).value(), {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}};
+    WorldGraphics g{std::move(atlas).value(), {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}};
     for (std::size_t i = 0; i < loaded.size(); ++i) {
         const auto k = static_cast<std::size_t>(loaded[i].id);
         g.base[k] = g.atlas.sheet_base(i);
@@ -447,6 +449,7 @@ annokit::core::Result<WorldGraphics> load_world_graphics(const assets::GameDirec
     g.season = options.season;
     if (window_lights != nullptr) {
         g.window_lights = window_lights->table(g.atlas.sheet_base(window_source));
+        g.fire_glow = g.atlas.sheet_base(window_source + 1);
     }
     if (dock_snow != nullptr) {
         g.dock_snow = dock_snow->table(g.atlas.sheet_base(dock_source));
