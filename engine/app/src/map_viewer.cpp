@@ -920,6 +920,13 @@ int MapViewer::run() {
                     e.type = SDL_EVENT_TEXT_INPUT;
                     e.text.text = in.text.c_str();  // the options outlive the event
                     break;
+                case ViewerOptions::ScriptedInput::Kind::PadDown:
+                case ViewerOptions::ScriptedInput::Kind::PadUp:
+                    m_gamepad.script_button(in.key, in.kind == ViewerOptions::ScriptedInput::Kind::PadDown);
+                    continue;  // the controller sends its own events
+                case ViewerOptions::ScriptedInput::Kind::PadAxis:
+                    m_gamepad.script_axis(in.key, static_cast<std::int16_t>(in.x));
+                    continue;
                 case ViewerOptions::ScriptedInput::Kind::Wheel:
                     e.type = SDL_EVENT_MOUSE_WHEEL;
                     e.wheel.y = static_cast<float>(in.key);
@@ -934,6 +941,9 @@ int MapViewer::run() {
             m_running = false;  // SIGTERM and the like: ended as by the close button, settings kept
         }
         while (SDL_PollEvent(&event)) {
+            if (m_gamepad.handle(event, *m_input, m_window->sdl_window())) {
+                continue;  // its clicks and keys come back as events of the mouse and the keys
+            }
             switch (m_video->route(event, m_hud.get())) {
                 case VideoController::Input::Game:
                     handle_event(event);
@@ -952,6 +962,7 @@ int MapViewer::run() {
         const std::uint64_t now = annokit::platform::ticks_ms();
         const auto delta = static_cast<std::uint32_t>(std::min<std::uint64_t>(now - last, 1000));
         last = now;
+        m_gamepad.frame(delta, *m_input, m_window->sdl_window());
         // A video that starts now plays in the minimap's window only while one is on screen.
         const bool video = m_video->frame(now, m_hud && !m_hud->menu_active());
         update_cursor(video && m_video->full_screen());
