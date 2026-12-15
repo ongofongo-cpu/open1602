@@ -688,3 +688,29 @@ TEST_CASE("seasons: in winter the plain ground's sand lies evenly under snow") {
     CHECK(rgba[middle] > 150);  // sand far from any grass white
     CHECK(rgba[middle + 2] > 150);
 }
+
+TEST_CASE("seasons: the southern islands in winter keep summer's greens, their water is winter's") {
+    /// Sprite 0: grass and sea (nature); sprite 1: a roof.
+    class Coast final : public render::SpriteSource {
+    public:
+        [[nodiscard]] std::uint32_t count() const override { return 2; }
+        void size(std::uint32_t i, std::uint32_t& width, std::uint32_t& height) const override {
+            width = i == 0 ? 2 : 1;
+            height = 1;
+        }
+        bool pixels(std::uint32_t i, std::vector<std::uint8_t>& rgba) const override {
+            rgba = i == 0 ? std::vector<std::uint8_t>{kGrass.r,     kGrass.g,     kGrass.b,     255,
+                                                      kTurquoise.r, kTurquoise.g, kTurquoise.b, 255}
+                          : std::vector<std::uint8_t>{kRoof.r, kRoof.g, kRoof.b, 255};
+            return true;
+        }
+    } coast;
+    const render::SouthWinterSource south(coast, {true, false});
+    REQUIRE(south.count() == 2);
+    std::vector<std::uint8_t> rgba;
+    REQUIRE(south.pixels(0, rgba));
+    CHECK(same({rgba[0], rgba[1], rgba[2], rgba[3]}, kGrass));  // no snow
+    CHECK(same({rgba[4], rgba[5], rgba[6], rgba[7]}, render::season_colour(kTurquoise, render::Season::Winter)));
+    REQUIRE(south.pixels(1, rgba));
+    CHECK(same({rgba[0], rgba[1], rgba[2], rgba[3]}, kRoof));  // no snow on the roof either
+}
