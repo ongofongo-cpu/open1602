@@ -1041,6 +1041,10 @@ options.slot.empty = Leer
 # Der Schalter der Sprachmeldungen, den Open1602 unter denen des Originals ergänzt („Überprüft Eure Handelsrouten!”)
 options.speech.routes = Handelsrouten
 display.title = Einstellungen
+display.page.screen = Bildschirm
+display.page.controls = Steuerung
+display.page.world = Welt
+display.page.game = Spiel
 display.mode = Darstellung
 display.window = im Fenster
 display.fullscreen = Vollbild
@@ -1080,7 +1084,10 @@ display.autosave = Automatisch speichern
 display.minutes = {1} Min.
 display.on = an
 display.off = aus
-display.hint = Jede Größe: am Fensterrand ziehen. Vollbild: F11 oder Alt+Eingabe. Zoom: Mausrad, doppelt oder halb so groß mit Strg+Plus und Strg+Minus. Automatisch gespeichert wird nach Spielzeit, als „lastgame”.
+display.hint.screen = Ein Klick wählt den nächsten Wert, ein Rechtsklick den vorigen; Tab wechselt den Reiter. Jede Größe: am Fensterrand ziehen. Vollbild: F11 oder Alt+Eingabe.
+display.hint.controls = Zoom: Mausrad, doppelt oder halb so groß mit Strg+Plus und Strg+Minus.
+display.hint.world = Das Datum gibt es nur mit den Jahreszeiten.
+display.hint.game = Automatisch gespeichert wird nach Spielzeit, als „lastgame“.
 display.close = Schließen
 display.keys = Tastenbelegung ...
 
