@@ -93,7 +93,8 @@ TEST_CASE("seasons: greens change, water freezes in winter, roofs and greys stay
     CHECK(winter.g > 180);
     CHECK(winter.b > 180);
     const assets::Rgba spring = render::season_colour(kGrass, Season::Spring);
-    CHECK(spring.g >= kGrass.g);  // fresher
+    CHECK(spring.g >= kGrass.g);       // fresher
+    CHECK(spring.g <= kGrass.g + 15);  // but only a touch: no neon
     CHECK(spring.a == 255);
     // The water: summer's (the original's) turquoise, bluer in autumn and deep blue in winter.
     CHECK(same(render::season_colour(kTurquoise, Season::Spring), kTurquoise));
