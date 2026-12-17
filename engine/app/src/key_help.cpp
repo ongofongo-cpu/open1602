@@ -44,6 +44,9 @@ std::array<std::vector<KeyHelpLine>, 2> pad_lines(const std::function<std::strin
                 continue;
             }
             std::string keys = pad_chord_name(b.button, b.shift, style);
+            if (b.button == PadButton::LeftShoulder && b.shift) {  // "tap LB"
+                keys = ui::tr("keys.pad.tap", {keys});
+            }
             if (b.context != ui::KeyContext::General) {  // "RB (while building)"
                 keys += " (";
                 keys += ui::tr("keys.context." + std::string(ui::KeyBindings::context_name(b.context)));
