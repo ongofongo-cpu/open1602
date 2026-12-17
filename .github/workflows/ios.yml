@@ -28,11 +28,18 @@ jobs:
         run: |
           cat > ios_datadir.cpp <<'EOF'
           #include <cstdlib>
+          #include <filesystem>
+          #include <fstream>
           #include <string>
           namespace {
           const int o1602_ios_datadir = [] {
-            if (const char* home = std::getenv("HOME"))
-              setenv("ANNO1602_DIR", (std::string(home) + "/Documents/anno1602").c_str(), 1);
+            if (const char* home = std::getenv("HOME")) {
+              const std::string dir = std::string(home) + "/Documents/anno1602";
+              std::error_code ec;
+              std::filesystem::create_directories(dir, ec);
+              std::ofstream(std::string(home) + "/Documents/LIESMICH.txt") << "Spieldaten in den Ordner anno1602 kopieren.\n";
+              setenv("ANNO1602_DIR", dir.c_str(), 1);
+            }
             return 0;
           }();
           }
