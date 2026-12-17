@@ -1,0 +1,62 @@
+name: iOS Testbuild
+on: workflow_dispatch
+
+jobs:
+  ios:
+    runs-on: macos-15
+    env:
+      IOS_FLAGS: >-
+        -G Ninja -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos
+        -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
+        -DCMAKE_BUILD_TYPE=Release
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ninja installieren
+        run: which ninja || brew install ninja
+
+      - name: SDL3 für iOS bauen
+        run: |
+          git clone --depth 1 --branch release-3.2.24 https://github.com/libsdl-org/SDL "$RUNNER_TEMP/SDL"
+          cmake -S "$RUNNER_TEMP/SDL" -B "$RUNNER_TEMP/sdl-build" $IOS_FLAGS \
+            -DSDL_SHARED=OFF -DSDL_STATIC=ON \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/sdl-ios"
+          cmake --build "$RUNNER_TEMP/sdl-build"
+          cmake --install "$RUNNER_TEMP/sdl-build"
+
+      - name: Datenordner für iOS setzen
+        run: |
+          cat > ios_datadir.cpp <<'EOF'
+          #include <cstdlib>
+          #include <string>
+          namespace {
+          const int o1602_ios_datadir = [] {
+            if (const char* home = std::getenv("HOME"))
+              setenv("ANNO1602_DIR", (std::string(home) + "/Documents/anno1602").c_str(), 1);
+            return 0;
+          }();
+          }
+          EOF
+          printf '\nif(IOS)\n  target_sources(open1602 PRIVATE "${CMAKE_SOURCE_DIR}/ios_datadir.cpp")\nendif()\n' >> CMakeLists.txt
+
+      - name: Open1602 bauen
+        run: |
+          cmake -S . -B build-ios $IOS_FLAGS \
+            -DO1602_BUILD_GAME=ON -DBUILD_TESTING=OFF \
+            -DSDL3_DIR="$RUNNER_TEMP/sdl-ios/lib/cmake/SDL3"
+          cmake --build build-ios --target open1602
+
+      - name: Unsignierte IPA packen
+        run: |
+          APP=$(find . -type d -iname 'open1602.app' | head -n 1)
+          test -n "$APP" || { echo "Keine .app gefunden"; exit 1; }
+          plutil -replace UIFileSharingEnabled -bool true "$APP/Info.plist"
+          plutil -replace LSSupportsOpeningDocumentsInPlace -bool true "$APP/Info.plist"
+          mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qr Open1602-unsigned.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Open1602-iOS
+          path: Open1602-unsigned.ipa
