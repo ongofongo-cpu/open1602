@@ -44,7 +44,238 @@ jobs:
           }();
           }
           EOF
-          printf '\nif(IOS)\n  target_sources(open1602 PRIVATE "${CMAKE_SOURCE_DIR}/ios_datadir.cpp")\nendif()\n' >> CMakeLists.txt
+          cat > ios_touch.mm <<'EOF'
+          #import <UIKit/UIKit.h>
+          #include <SDL3/SDL.h>
+
+          // Touch-Overlay: virtuelles Gamepad + Rechtsklick-Umschalter
+
+          static SDL_Joystick *g_joy = nullptr;
+          static bool g_rightMode = false;
+
+          static void SetBtn(int b, bool down) { if (g_joy) SDL_SetJoystickVirtualButton(g_joy, b, down); }
+          static void SetAxis(int a, int v) { if (g_joy) SDL_SetJoystickVirtualAxis(g_joy, a, (Sint16)v); }
+
+          @interface TKey : UIView {
+            int _kind;  // 0 Taste, 1 Trigger, 2 Rechtsklick-Umschalter
+            int _code;
+            UILabel *_label;
+          }
+          - (instancetype)initWithTitle:(NSString *)t kind:(int)k code:(int)c;
+          - (void)refresh;
+          @end
+
+          static TKey *g_rcKey = nil;
+
+          @implementation TKey
+          - (instancetype)initWithTitle:(NSString *)t kind:(int)k code:(int)c {
+            self = [super initWithFrame:CGRectZero];
+            _kind = k;
+            _code = c;
+            self.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.7].CGColor;
+            self.layer.borderWidth = 1.5;
+            _label = [[UILabel alloc] initWithFrame:CGRectZero];
+            _label.text = t;
+            _label.textColor = UIColor.whiteColor;
+            _label.textAlignment = NSTextAlignmentCenter;
+            _label.numberOfLines = 2;
+            _label.font = [UIFont boldSystemFontOfSize:(t.length > 2 ? 12 : 22)];
+            [self addSubview:_label];
+            [self refresh];
+            return self;
+          }
+          - (void)layoutSubviews {
+            [super layoutSubviews];
+            _label.frame = self.bounds;
+            self.layer.cornerRadius = self.bounds.size.height / 2;
+          }
+          - (void)refresh {
+            if (_kind == 2 && g_rightMode)
+              self.backgroundColor = [UIColor colorWithRed:0.85 green:0.2 blue:0.15 alpha:0.8];
+            else
+              self.backgroundColor = [UIColor colorWithWhite:0 alpha:0.45];
+          }
+          - (void)press:(BOOL)down {
+            if (_kind == 0) SetBtn(_code, down);
+            else if (_kind == 1) SetAxis(_code, down ? 32767 : 0);
+            self.alpha = down ? 0.6 : 1.0;
+          }
+          - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+            if (_kind == 2) { g_rightMode = !g_rightMode; [self refresh]; }
+            else [self press:YES];
+          }
+          - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+            if (_kind != 2) [self press:NO];
+          }
+          - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+            if (_kind != 2) [self press:NO];
+          }
+          @end
+
+          @interface TStick : UIView {
+            UIView *_knob;
+            BOOL _active;
+          }
+          @end
+
+          @implementation TStick
+          - (instancetype)initWithFrame:(CGRect)f {
+            self = [super initWithFrame:f];
+            self.backgroundColor = [UIColor colorWithWhite:0 alpha:0.3];
+            self.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.5].CGColor;
+            self.layer.borderWidth = 1.5;
+            _knob = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 48, 48)];
+            _knob.backgroundColor = [UIColor colorWithWhite:1 alpha:0.55];
+            _knob.layer.cornerRadius = 24;
+            _knob.userInteractionEnabled = NO;
+            [self addSubview:_knob];
+            return self;
+          }
+          - (void)layoutSubviews {
+            [super layoutSubviews];
+            self.layer.cornerRadius = self.bounds.size.width / 2;
+            if (!_active) _knob.center = CGPointMake(self.bounds.size.width / 2, self.bounds.size.height / 2);
+          }
+          - (void)track:(NSSet<UITouch *> *)touches {
+            UITouch *t = touches.anyObject;
+            CGPoint p = [t locationInView:self];
+            CGFloat r = self.bounds.size.width / 2;
+            CGFloat dx = p.x - r, dy = p.y - r;
+            CGFloat len = sqrt(dx * dx + dy * dy);
+            if (len > r) { dx *= r / len; dy *= r / len; }
+            _knob.center = CGPointMake(r + dx, r + dy);
+            SetAxis(SDL_GAMEPAD_AXIS_RIGHTX, (int)(dx / r * 32767));
+            SetAxis(SDL_GAMEPAD_AXIS_RIGHTY, (int)(dy / r * 32767));
+          }
+          - (void)release_ {
+            _active = NO;
+            SetAxis(SDL_GAMEPAD_AXIS_RIGHTX, 0);
+            SetAxis(SDL_GAMEPAD_AXIS_RIGHTY, 0);
+            [self setNeedsLayout];
+            [self layoutIfNeeded];
+          }
+          - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { _active = YES; [self track:touches]; }
+          - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { [self track:touches]; }
+          - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { [self release_]; }
+          - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { [self release_]; }
+          @end
+
+          struct KeyDef { const char *title; int kind; int code; int col; int row; };
+          static const KeyDef kDefs[] = {
+            {"Menü", 0, SDL_GAMEPAD_BUTTON_START, 0, 0},
+            {"Esc", 0, SDL_GAMEPAD_BUTTON_EAST, 1, 0},
+            {"↺", 0, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, 0, 1},
+            {"↻", 0, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, 1, 1},
+            {"−", 1, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 0, 2},
+            {"+", 1, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 1, 2},
+          };
+
+          @interface TOverlay : UIView {
+            NSMutableArray<TKey *> *_keys;
+            TKey *_rc;
+            TStick *_stick;
+          }
+          @end
+
+          @implementation TOverlay
+          - (instancetype)initWithFrame:(CGRect)f {
+            self = [super initWithFrame:f];
+            self.backgroundColor = UIColor.clearColor;
+            _keys = [NSMutableArray array];
+            for (const KeyDef &d : kDefs) {
+              TKey *k = [[TKey alloc] initWithTitle:[NSString stringWithUTF8String:d.title] kind:d.kind code:d.code];
+              [self addSubview:k];
+              [_keys addObject:k];
+            }
+            _rc = [[TKey alloc] initWithTitle:@"Rechts-\nklick" kind:2 code:0];
+            g_rcKey = _rc;
+            [self addSubview:_rc];
+            _stick = [[TStick alloc] initWithFrame:CGRectZero];
+            [self addSubview:_stick];
+            return self;
+          }
+          - (UIView *)hitTest:(CGPoint)p withEvent:(UIEvent *)e {
+            UIView *v = [super hitTest:p withEvent:e];
+            return (v == self) ? nil : v;
+          }
+          - (void)layoutSubviews {
+            [super layoutSubviews];
+            UIEdgeInsets in = self.safeAreaInsets;
+            CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
+            CGFloat L = in.left + 12, T = in.top + 8;
+            NSUInteger i = 0;
+            for (const KeyDef &d : kDefs) {
+              _keys[i++].frame = CGRectMake(L + d.col * 56, T + d.row * 56, 48, 48);
+            }
+            _rc.frame = CGRectMake(W - in.right - 12 - 68, T, 68, 68);
+            CGFloat R = 112;
+            _stick.frame = CGRectMake(W - in.right - 12 - R, H - in.bottom - 12 - R, R, R);
+          }
+          @end
+
+          static void AttachPad() {
+            SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+            SDL_VirtualJoystickDesc d;
+            SDL_INIT_INTERFACE(&d);
+            d.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+            d.naxes = SDL_GAMEPAD_AXIS_COUNT;
+            d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+            d.button_mask = (1u << SDL_GAMEPAD_BUTTON_SOUTH) | (1u << SDL_GAMEPAD_BUTTON_EAST) |
+                            (1u << SDL_GAMEPAD_BUTTON_WEST) | (1u << SDL_GAMEPAD_BUTTON_START) |
+                            (1u << SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) | (1u << SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+            d.axis_mask = (1u << SDL_GAMEPAD_AXIS_LEFTX) | (1u << SDL_GAMEPAD_AXIS_LEFTY) |
+                          (1u << SDL_GAMEPAD_AXIS_RIGHTX) | (1u << SDL_GAMEPAD_AXIS_RIGHTY) |
+                          (1u << SDL_GAMEPAD_AXIS_LEFT_TRIGGER) | (1u << SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
+            d.name = "Open1602 Touch";
+            SDL_JoystickID id = SDL_AttachVirtualJoystick(&d);
+            if (id) g_joy = SDL_OpenJoystick(id);
+          }
+
+          // Rechtsklick-Modus: der nächste Fingertipp wird zum Rechtsklick
+          static bool SDLCALL TouchWatch(void *, SDL_Event *e) {
+            if (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN || e->type == SDL_EVENT_MOUSE_BUTTON_UP) {
+              if (g_rightMode && e->button.which == SDL_TOUCH_MOUSEID && e->button.button == SDL_BUTTON_LEFT) {
+                e->button.button = SDL_BUTTON_RIGHT;
+                if (e->type == SDL_EVENT_MOUSE_BUTTON_UP) {
+                  g_rightMode = false;
+                  dispatch_async(dispatch_get_main_queue(), ^{ [g_rcKey refresh]; });
+                }
+              }
+            }
+            return true;
+          }
+
+          static UIWindow *FindWindow() {
+            for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+              if (![s isKindOfClass:[UIWindowScene class]]) continue;
+              NSArray<UIWindow *> *ws = ((UIWindowScene *)s).windows;
+              for (UIWindow *w in ws) if (w.isKeyWindow) return w;
+              if (ws.count) return ws.firstObject;
+            }
+            return nil;
+          }
+
+          static void Poll(int n) {
+            UIWindow *w = FindWindow();
+            if (w && SDL_WasInit(SDL_INIT_VIDEO)) {
+              AttachPad();
+              SDL_AddEventWatch(TouchWatch, nullptr);
+              TOverlay *o = [[TOverlay alloc] initWithFrame:w.bounds];
+              o.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+              [w addSubview:o];
+              return;
+            }
+            if (n < 120) {
+              dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                             dispatch_get_main_queue(), ^{ Poll(n + 1); });
+            }
+          }
+
+          __attribute__((constructor)) static void O1602TouchStart() {
+            dispatch_async(dispatch_get_main_queue(), ^{ Poll(0); });
+          }
+          EOF
+          printf '\nif(IOS)\n  enable_language(OBJCXX)\n  target_sources(open1602 PRIVATE "${CMAKE_SOURCE_DIR}/ios_datadir.cpp" "${CMAKE_SOURCE_DIR}/ios_touch.mm")\n  target_compile_options(open1602 PRIVATE "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")\n  target_link_options(open1602 PRIVATE "SHELL:-framework UIKit" "SHELL:-framework QuartzCore")\nendif()\n' >> CMakeLists.txt
 
       - name: Open1602 bauen
         run: |
