@@ -47,41 +47,66 @@ jobs:
           cat > ios_touch.cpp <<'EOF'
           #import <UIKit/UIKit.h>
           #include <SDL3/SDL.h>
+          #include <cmath>
 
-          // Touch-Overlay: virtuelles Gamepad + Rechtsklick-Umschalter
+          // Touch-Steuerung fuer Open1602:
+          //  Tippen = Linksklick, Ziehen = Linksklick halten, Finger halten = Rechtsklick,
+          //  Zweifinger-Tippen = Rechtsklick, Zweifinger-Wischen = Karte verschieben,
+          //  Zwei Finger spreizen/zusammenziehen = Zoom. Tasten am Rand: Menue, Esc, Drehen.
 
+          static const float kPanGain = 0.12f;    // Kartenverschieben: Staerke pro Punkt Fingerbewegung
+          static const float kZoomGain = 0.15f;   // Zoom: Staerke pro Punkt Abstandsaenderung
+          static const double kHoldTime = 0.30;   // Sekunden bis Rechtsklick durch Halten
+          static const float kMoveSlop = 10.0f;   // Punkte, ab denen Tippen zum Ziehen wird
+
+          // ---------- virtuelles Gamepad ----------
           static SDL_Joystick *g_joy = nullptr;
-          static bool g_rightMode = false;
 
           static void SetBtn(int b, bool down) { if (g_joy) SDL_SetJoystickVirtualButton(g_joy, b, down); }
           static void SetAxis(int a, int v) { if (g_joy) SDL_SetJoystickVirtualAxis(g_joy, a, (Sint16)v); }
+          static void SetTrigger(int a, float v) {
+            if (v < 0) v = 0;
+            if (v > 1) v = 1;
+            SetAxis(a, (int)(-32768.0f + v * 65535.0f));  // Ruhelage der Trigger ist der Minimalwert
+          }
 
+          static void AttachPad() {
+            SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+            SDL_VirtualJoystickDesc d;
+            SDL_INIT_INTERFACE(&d);
+            d.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+            d.naxes = 6;
+            d.nbuttons = 15;
+            d.button_mask = 0x7FFFu;  // Tasten 0..14 lueckenlos
+            d.axis_mask = 0x3Fu;      // Achsen 0..5 lueckenlos
+            d.name = "Open1602 Touch";
+            SDL_JoystickID id = SDL_AttachVirtualJoystick(&d);
+            if (id) g_joy = SDL_OpenJoystick(id);
+            SetTrigger(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 0);
+            SetTrigger(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 0);
+          }
+
+          // ---------- Bildschirmtasten ----------
           @interface TKey : UIView {
-            int _kind;  // 0 Taste, 1 Trigger, 2 Rechtsklick-Umschalter
             int _code;
             UILabel *_label;
           }
-          - (instancetype)initWithTitle:(NSString *)t kind:(int)k code:(int)c;
-          - (void)refresh;
+          - (instancetype)initWithTitle:(NSString *)t code:(int)c;
           @end
 
-          static TKey *g_rcKey = nil;
-
           @implementation TKey
-          - (instancetype)initWithTitle:(NSString *)t kind:(int)k code:(int)c {
+          - (instancetype)initWithTitle:(NSString *)t code:(int)c {
             self = [super initWithFrame:CGRectZero];
-            _kind = k;
             _code = c;
+            self.backgroundColor = [UIColor colorWithWhite:0 alpha:0.45];
             self.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.7].CGColor;
             self.layer.borderWidth = 1.5;
             _label = [[UILabel alloc] initWithFrame:CGRectZero];
             _label.text = t;
             _label.textColor = UIColor.whiteColor;
             _label.textAlignment = NSTextAlignmentCenter;
-            _label.numberOfLines = 2;
             _label.font = [UIFont boldSystemFontOfSize:(t.length > 2 ? 12 : 22)];
             [self addSubview:_label];
-            [self refresh];
             return self;
           }
           - (void)layoutSubviews {
@@ -89,91 +114,23 @@ jobs:
             _label.frame = self.bounds;
             self.layer.cornerRadius = self.bounds.size.height / 2;
           }
-          - (void)refresh {
-            if (_kind == 2 && g_rightMode)
-              self.backgroundColor = [UIColor colorWithRed:0.85 green:0.2 blue:0.15 alpha:0.8];
-            else
-              self.backgroundColor = [UIColor colorWithWhite:0 alpha:0.45];
-          }
-          - (void)press:(BOOL)down {
-            if (_kind == 0) SetBtn(_code, down);
-            else if (_kind == 1) SetAxis(_code, down ? 32767 : 0);
-            self.alpha = down ? 0.6 : 1.0;
-          }
           - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-            if (_kind == 2) { g_rightMode = !g_rightMode; [self refresh]; }
-            else [self press:YES];
+            SetBtn(_code, true);
+            self.alpha = 0.6;
           }
           - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-            if (_kind != 2) [self press:NO];
+            SetBtn(_code, false);
+            self.alpha = 1.0;
           }
           - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-            if (_kind != 2) [self press:NO];
+            SetBtn(_code, false);
+            self.alpha = 1.0;
           }
           @end
-
-          @interface TStick : UIView {
-            UIView *_knob;
-            BOOL _active;
-          }
-          @end
-
-          @implementation TStick
-          - (instancetype)initWithFrame:(CGRect)f {
-            self = [super initWithFrame:f];
-            self.backgroundColor = [UIColor colorWithWhite:0 alpha:0.3];
-            self.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.5].CGColor;
-            self.layer.borderWidth = 1.5;
-            _knob = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 48, 48)];
-            _knob.backgroundColor = [UIColor colorWithWhite:1 alpha:0.55];
-            _knob.layer.cornerRadius = 24;
-            _knob.userInteractionEnabled = NO;
-            [self addSubview:_knob];
-            return self;
-          }
-          - (void)layoutSubviews {
-            [super layoutSubviews];
-            self.layer.cornerRadius = self.bounds.size.width / 2;
-            if (!_active) _knob.center = CGPointMake(self.bounds.size.width / 2, self.bounds.size.height / 2);
-          }
-          - (void)track:(NSSet<UITouch *> *)touches {
-            UITouch *t = touches.anyObject;
-            CGPoint p = [t locationInView:self];
-            CGFloat r = self.bounds.size.width / 2;
-            CGFloat dx = p.x - r, dy = p.y - r;
-            CGFloat len = sqrt(dx * dx + dy * dy);
-            if (len > r) { dx *= r / len; dy *= r / len; }
-            _knob.center = CGPointMake(r + dx, r + dy);
-            SetAxis(SDL_GAMEPAD_AXIS_RIGHTX, (int)(dx / r * 32767));
-            SetAxis(SDL_GAMEPAD_AXIS_RIGHTY, (int)(dy / r * 32767));
-          }
-          - (void)release_ {
-            _active = NO;
-            SetAxis(SDL_GAMEPAD_AXIS_RIGHTX, 0);
-            SetAxis(SDL_GAMEPAD_AXIS_RIGHTY, 0);
-            [self setNeedsLayout];
-            [self layoutIfNeeded];
-          }
-          - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { _active = YES; [self track:touches]; }
-          - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { [self track:touches]; }
-          - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { [self release_]; }
-          - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { [self release_]; }
-          @end
-
-          struct KeyDef { const char *title; int kind; int code; int col; int row; };
-          static const KeyDef kDefs[] = {
-            {"Menü", 0, SDL_GAMEPAD_BUTTON_START, 0, 0},
-            {"Esc", 0, SDL_GAMEPAD_BUTTON_EAST, 1, 0},
-            {"↺", 0, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, 0, 1},
-            {"↻", 0, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, 1, 1},
-            {"−", 1, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 0, 2},
-            {"+", 1, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 1, 2},
-          };
 
           @interface TOverlay : UIView {
-            NSMutableArray<TKey *> *_keys;
-            TKey *_rc;
-            TStick *_stick;
+            NSArray<TKey *> *_left;
+            NSArray<TKey *> *_right;
           }
           @end
 
@@ -181,17 +138,12 @@ jobs:
           - (instancetype)initWithFrame:(CGRect)f {
             self = [super initWithFrame:f];
             self.backgroundColor = UIColor.clearColor;
-            _keys = [NSMutableArray array];
-            for (const KeyDef &d : kDefs) {
-              TKey *k = [[TKey alloc] initWithTitle:[NSString stringWithUTF8String:d.title] kind:d.kind code:d.code];
-              [self addSubview:k];
-              [_keys addObject:k];
-            }
-            _rc = [[TKey alloc] initWithTitle:@"Rechts-\nklick" kind:2 code:0];
-            g_rcKey = _rc;
-            [self addSubview:_rc];
-            _stick = [[TStick alloc] initWithFrame:CGRectZero];
-            [self addSubview:_stick];
+            _left = @[ [[TKey alloc] initWithTitle:@"Menü" code:SDL_GAMEPAD_BUTTON_START],
+                       [[TKey alloc] initWithTitle:@"Esc" code:SDL_GAMEPAD_BUTTON_EAST] ];
+            _right = @[ [[TKey alloc] initWithTitle:@"↺" code:SDL_GAMEPAD_BUTTON_LEFT_SHOULDER],
+                        [[TKey alloc] initWithTitle:@"↻" code:SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER] ];
+            for (TKey *k in _left) [self addSubview:k];
+            for (TKey *k in _right) [self addSubview:k];
             return self;
           }
           - (UIView *)hitTest:(CGPoint)p withEvent:(UIEvent *)e {
@@ -202,49 +154,211 @@ jobs:
             [super layoutSubviews];
             UIEdgeInsets in = self.safeAreaInsets;
             CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
-            CGFloat L = in.left + 12, T = in.top + 8;
-            NSUInteger i = 0;
-            for (const KeyDef &d : kDefs) {
-              _keys[i++].frame = CGRectMake(L + d.col * 56, T + d.row * 56, 48, 48);
-            }
-            _rc.frame = CGRectMake(W - in.right - 12 - 68, T, 68, 68);
-            CGFloat R = 112;
-            _stick.frame = CGRectMake(W - in.right - 12 - R, H - in.bottom - 12 - R, R, R);
+            CGFloat availW = W - in.left - in.right, availH = H - in.top - in.bottom;
+            CGFloat vw = MIN(availW, availH * 1.5);      // Spielflaeche im Seitenverhaeltnis 3:2
+            CGFloat bar = (W - vw) / 2;                  // Breite des schwarzen Streifens
+            const CGFloat S = 46;
+            CGFloat lx = in.left + 8, rx = W - in.right - 8 - S;
+            if (bar - in.left >= S + 16) lx = (in.left + bar) / 2 - S / 2;
+            if (bar - in.right >= S + 16) rx = (W - bar + W - in.right) / 2 - S / 2;
+            CGFloat y0 = in.top + 14;
+            for (NSUInteger i = 0; i < _left.count; i++) _left[i].frame = CGRectMake(lx, y0 + i * (S + 10), S, S);
+            for (NSUInteger i = 0; i < _right.count; i++) _right[i].frame = CGRectMake(rx, y0 + i * (S + 10), S, S);
           }
           @end
 
-          static void AttachPad() {
-            SDL_InitSubSystem(SDL_INIT_GAMEPAD);
-            SDL_VirtualJoystickDesc d;
-            SDL_INIT_INTERFACE(&d);
-            d.type = SDL_JOYSTICK_TYPE_GAMEPAD;
-            d.naxes = SDL_GAMEPAD_AXIS_COUNT;
-            d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
-            d.button_mask = (1u << SDL_GAMEPAD_BUTTON_SOUTH) | (1u << SDL_GAMEPAD_BUTTON_EAST) |
-                            (1u << SDL_GAMEPAD_BUTTON_WEST) | (1u << SDL_GAMEPAD_BUTTON_START) |
-                            (1u << SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) | (1u << SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
-            d.axis_mask = (1u << SDL_GAMEPAD_AXIS_LEFTX) | (1u << SDL_GAMEPAD_AXIS_LEFTY) |
-                          (1u << SDL_GAMEPAD_AXIS_RIGHTX) | (1u << SDL_GAMEPAD_AXIS_RIGHTY) |
-                          (1u << SDL_GAMEPAD_AXIS_LEFT_TRIGGER) | (1u << SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
-            d.name = "Open1602 Touch";
-            SDL_JoystickID id = SDL_AttachVirtualJoystick(&d);
-            if (id) g_joy = SDL_OpenJoystick(id);
+          // ---------- Gesten ----------
+          enum MState { MS_IDLE, MS_PENDING, MS_DRAGGING, MS_RIGHTDONE, MS_CANCELLED };
+
+          static SDL_EventFilter g_oldFilter = nullptr;
+          static void *g_oldUD = nullptr;
+          static bool g_inject = false;
+          static MState g_ms = MS_IDLE;
+          static SDL_WindowID g_win = 0;
+          static float g_sx = 0, g_sy = 0;   // Startpunkt des Fingers
+          static float g_cx = 0, g_cy = 0;   // aktuelle Fingerposition
+          static int g_press = 0;
+
+          struct Finger { SDL_FingerID id; float x, y; };
+          static Finger g_f[2];
+          static int g_nf = 0;               // gespeicherte Finger (max. 2)
+          static int g_fingers = 0;          // alle aufliegenden Finger
+          static bool g_two = false;         // Zwei-Finger-Geste aktiv
+          static bool g_twoMoved = false;
+          static double g_twoT = 0;
+          static float g_twoX = 0, g_twoY = 0;     // Mittelpunkt beim Start
+          static float g_pcx = 0, g_pcy = 0, g_pd = 0;  // vorheriger Mittelpunkt und Abstand
+          static float g_acc = 0;
+          static double g_lastG = 0;
+          static bool g_axesActive = false;
+
+          static void Inject(SDL_EventType t, float x, float y, int btn) {
+            SDL_Event ev;
+            SDL_zero(ev);
+            ev.type = t;
+            g_inject = true;
+            if (t == SDL_EVENT_MOUSE_MOTION) {
+              ev.motion.windowID = g_win;
+              ev.motion.which = SDL_TOUCH_MOUSEID;
+              ev.motion.state = (g_ms == MS_DRAGGING) ? SDL_BUTTON_LMASK : 0;
+              ev.motion.x = x;
+              ev.motion.y = y;
+            } else {
+              ev.button.windowID = g_win;
+              ev.button.which = SDL_TOUCH_MOUSEID;
+              ev.button.button = (Uint8)btn;
+              ev.button.down = (t == SDL_EVENT_MOUSE_BUTTON_DOWN);
+              ev.button.clicks = 1;
+              ev.button.x = x;
+              ev.button.y = y;
+            }
+            SDL_PushEvent(&ev);
+            g_inject = false;
           }
 
-          // Rechtsklick-Modus: der nächste Fingertipp wird zum Rechtsklick
-          static bool SDLCALL TouchWatch(void *, SDL_Event *e) {
-            if (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN || e->type == SDL_EVENT_MOUSE_BUTTON_UP) {
-              if (g_rightMode && e->button.which == SDL_TOUCH_MOUSEID && e->button.button == SDL_BUTTON_LEFT) {
-                e->button.button = SDL_BUTTON_RIGHT;
-                if (e->type == SDL_EVENT_MOUSE_BUTTON_UP) {
-                  g_rightMode = false;
-                  dispatch_async(dispatch_get_main_queue(), ^{ [g_rcKey refresh]; });
-                }
+          static void Click(float x, float y, int btn) {
+            Inject(SDL_EVENT_MOUSE_MOTION, x, y, 0);
+            Inject(SDL_EVENT_MOUSE_BUTTON_DOWN, x, y, btn);
+            Inject(SDL_EVENT_MOUSE_BUTTON_UP, x, y, btn);
+          }
+
+          static void ResetAxes() {
+            SetAxis(SDL_GAMEPAD_AXIS_RIGHTX, 0);
+            SetAxis(SDL_GAMEPAD_AXIS_RIGHTY, 0);
+            SetTrigger(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 0);
+            SetTrigger(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 0);
+            g_axesActive = false;
+          }
+
+          static float ScreenW() { return (float)UIScreen.mainScreen.bounds.size.width; }
+          static float ScreenH() { return (float)UIScreen.mainScreen.bounds.size.height; }
+
+          static void OnFingerDown(SDL_Event *e) {
+            g_fingers++;
+            if (g_nf < 2) {
+              g_f[g_nf].id = e->tfinger.fingerID;
+              g_f[g_nf].x = e->tfinger.x * ScreenW();
+              g_f[g_nf].y = e->tfinger.y * ScreenH();
+              g_nf++;
+            }
+            if (g_nf == 2 && !g_two) {
+              g_two = true;
+              g_twoMoved = false;
+              g_acc = 0;
+              g_twoT = CACurrentMediaTime();
+              g_pcx = g_twoX = (g_f[0].x + g_f[1].x) / 2;
+              g_pcy = g_twoY = (g_f[0].y + g_f[1].y) / 2;
+              g_pd = hypotf(g_f[0].x - g_f[1].x, g_f[0].y - g_f[1].y);
+              if (g_ms == MS_DRAGGING) Inject(SDL_EVENT_MOUSE_BUTTON_UP, g_cx, g_cy, SDL_BUTTON_LEFT);
+              if (g_ms == MS_PENDING || g_ms == MS_DRAGGING) g_ms = MS_CANCELLED;
+            }
+          }
+
+          static void OnFingerMotion(SDL_Event *e) {
+            for (int i = 0; i < g_nf; i++) {
+              if (g_f[i].id == e->tfinger.fingerID) {
+                g_f[i].x = e->tfinger.x * ScreenW();
+                g_f[i].y = e->tfinger.y * ScreenH();
               }
+            }
+            if (!(g_two && g_nf == 2)) return;
+            float cx = (g_f[0].x + g_f[1].x) / 2, cy = (g_f[0].y + g_f[1].y) / 2;
+            float d = hypotf(g_f[0].x - g_f[1].x, g_f[0].y - g_f[1].y);
+            float dx = cx - g_pcx, dy = cy - g_pcy, dd = d - g_pd;
+            g_pcx = cx; g_pcy = cy; g_pd = d;
+            g_acc += hypotf(dx, dy) + fabsf(dd);
+            if (g_acc > 12) g_twoMoved = true;
+            if (!g_twoMoved) return;
+            float px = -dx * kPanGain, py = -dy * kPanGain;
+            if (px > 1) px = 1;
+            if (px < -1) px = -1;
+            if (py > 1) py = 1;
+            if (py < -1) py = -1;
+            SetAxis(SDL_GAMEPAD_AXIS_RIGHTX, (int)(px * 32767));
+            SetAxis(SDL_GAMEPAD_AXIS_RIGHTY, (int)(py * 32767));
+            float z = dd * kZoomGain;
+            if (fabsf(dd) < 0.3f) z = 0;
+            SetTrigger(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, z > 0 ? z : 0);   // spreizen = heranzoomen
+            SetTrigger(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, z < 0 ? -z : 0);   // zusammenziehen = herauszoomen
+            g_lastG = CACurrentMediaTime();
+            g_axesActive = true;
+          }
+
+          static void OnFingerUp(SDL_Event *e) {
+            if (g_two) {
+              if (!g_twoMoved && CACurrentMediaTime() - g_twoT < 0.35) Click(g_twoX, g_twoY, SDL_BUTTON_RIGHT);
+              g_two = false;
+              ResetAxes();
+            }
+            for (int i = 0; i < g_nf; i++) {
+              if (g_f[i].id == e->tfinger.fingerID) {
+                g_f[i] = g_f[g_nf - 1];
+                g_nf--;
+                break;
+              }
+            }
+            if (g_fingers > 0) g_fingers--;
+            if (g_fingers == 0) g_nf = 0;
+          }
+
+          // Rueckgabe false = Ereignis verwerfen
+          static bool OnMouseMotion(SDL_Event *e) {
+            g_win = e->motion.windowID;
+            g_cx = e->motion.x;
+            g_cy = e->motion.y;
+            if (g_fingers >= 2) return false;
+            if (g_ms == MS_PENDING && hypotf(g_cx - g_sx, g_cy - g_sy) > kMoveSlop) {
+              Inject(SDL_EVENT_MOUSE_MOTION, g_sx, g_sy, 0);
+              g_ms = MS_DRAGGING;
+              Inject(SDL_EVENT_MOUSE_BUTTON_DOWN, g_sx, g_sy, SDL_BUTTON_LEFT);
             }
             return true;
           }
 
+          static void OnMouseButton(SDL_Event *e) {
+            g_win = e->button.windowID;
+            if (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+              g_sx = g_cx = e->button.x;
+              g_sy = g_cy = e->button.y;
+              g_ms = MS_PENDING;
+              int tok = ++g_press;
+              dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kHoldTime * NSEC_PER_SEC)),
+                             dispatch_get_main_queue(), ^{
+                if (g_ms == MS_PENDING && tok == g_press && g_fingers <= 1) {
+                  g_ms = MS_RIGHTDONE;
+                  Click(g_sx, g_sy, SDL_BUTTON_RIGHT);
+                }
+              });
+            } else {
+              if (g_ms == MS_PENDING) Click(g_sx, g_sy, SDL_BUTTON_LEFT);
+              else if (g_ms == MS_DRAGGING) Inject(SDL_EVENT_MOUSE_BUTTON_UP, e->button.x, e->button.y, SDL_BUTTON_LEFT);
+              g_ms = MS_IDLE;
+            }
+          }
+
+          static bool SDLCALL TouchFilter(void *, SDL_Event *e) {
+            if (g_inject) return true;
+            switch (e->type) {
+              case SDL_EVENT_FINGER_DOWN: OnFingerDown(e); break;
+              case SDL_EVENT_FINGER_MOTION: OnFingerMotion(e); break;
+              case SDL_EVENT_FINGER_UP:
+              case SDL_EVENT_FINGER_CANCELED: OnFingerUp(e); break;
+              case SDL_EVENT_MOUSE_MOTION:
+                if (e->motion.which == SDL_TOUCH_MOUSEID && !OnMouseMotion(e)) return false;
+                break;
+              case SDL_EVENT_MOUSE_BUTTON_DOWN:
+              case SDL_EVENT_MOUSE_BUTTON_UP:
+                if (e->button.which == SDL_TOUCH_MOUSEID && e->button.button == SDL_BUTTON_LEFT) {
+                  OnMouseButton(e);
+                  return false;
+                }
+                break;
+              default: break;
+            }
+            return g_oldFilter ? g_oldFilter(g_oldUD, e) : true;
+          }
+
+          // ---------- Start ----------
           static UIWindow *FindWindow() {
             for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
               if (![s isKindOfClass:[UIWindowScene class]]) continue;
@@ -259,10 +373,14 @@ jobs:
             UIWindow *w = FindWindow();
             if (w && SDL_WasInit(SDL_INIT_VIDEO)) {
               AttachPad();
-              SDL_AddEventWatch(TouchWatch, nullptr);
+              SDL_GetEventFilter(&g_oldFilter, &g_oldUD);
+              SDL_SetEventFilter(TouchFilter, nullptr);
               TOverlay *o = [[TOverlay alloc] initWithFrame:w.bounds];
               o.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
               [w addSubview:o];
+              [NSTimer scheduledTimerWithTimeInterval:(1.0 / 30.0) repeats:YES block:^(NSTimer *t) {
+                if (g_axesActive && CACurrentMediaTime() - g_lastG > 0.06) ResetAxes();
+              }];
               return;
             }
             if (n < 120) {
