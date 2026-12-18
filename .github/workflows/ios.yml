@@ -44,7 +44,7 @@ jobs:
           }();
           }
           EOF
-          cat > ios_touch.mm <<'EOF'
+          cat > ios_touch.cpp <<'EOF'
           #import <UIKit/UIKit.h>
           #include <SDL3/SDL.h>
 
@@ -275,7 +275,7 @@ jobs:
             dispatch_async(dispatch_get_main_queue(), ^{ Poll(0); });
           }
           EOF
-          printf '\nif(IOS)\n  enable_language(OBJCXX)\n  target_sources(open1602 PRIVATE "${CMAKE_SOURCE_DIR}/ios_datadir.cpp" "${CMAKE_SOURCE_DIR}/ios_touch.mm")\n  target_compile_options(open1602 PRIVATE "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")\n  target_link_options(open1602 PRIVATE "SHELL:-framework UIKit" "SHELL:-framework QuartzCore")\nendif()\n' >> CMakeLists.txt
+          printf '\nif(IOS)\n  target_sources(open1602 PRIVATE "${CMAKE_SOURCE_DIR}/ios_datadir.cpp" "${CMAKE_SOURCE_DIR}/ios_touch.cpp")\n  set_source_files_properties("${CMAKE_SOURCE_DIR}/ios_touch.cpp" TARGET_DIRECTORY open1602 PROPERTIES COMPILE_OPTIONS "-x;objective-c++;-fobjc-arc" CXX_SCAN_FOR_MODULES OFF)\n  target_link_options(open1602 PRIVATE "SHELL:-framework UIKit" "SHELL:-framework QuartzCore")\nendif()\n' >> CMakeLists.txt
 
       - name: Open1602 bauen
         run: |
