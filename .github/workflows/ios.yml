@@ -87,6 +87,9 @@ jobs:
           }
 
           // ---------- Bildschirmtasten ----------
+          static UIWindow *g_gameWin = nil;   // das Fenster des Spiels (nur so gross wie das Spielbild)
+          static UIWindow *g_ovWin = nil;     // eigenes Fenster fuer die Tasten ueber dem ganzen Bildschirm
+
           @interface TKey : UIView {
             int _code;
             UILabel *_label;
@@ -153,15 +156,46 @@ jobs:
           - (void)layoutSubviews {
             [super layoutSubviews];
             UIEdgeInsets in = self.safeAreaInsets;
-            CGFloat W = self.bounds.size.width;
+            CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
+            CGRect gr = g_gameWin ? g_gameWin.frame : CGRectMake(0, 0, W, H);   // Spielbild in Bildschirmkoordinaten
             const CGFloat S = 44;
-            // ganz aussen am Rand, damit die Tasten sicher auf den schwarzen Streifen liegen
-            CGFloat lx = MIN(in.left, 60.0) + 8;
-            CGFloat rx = W - MIN(in.right, 60.0) - 8 - S;
+            CGFloat barL = gr.origin.x, barR = W - CGRectGetMaxX(gr);
+            CGFloat lx, rx;
+            if (barL >= S + 20) {
+              CGFloat lo = MIN(in.left, barL - S - 12);
+              lx = (lo + barL) / 2 - S / 2;
+            } else {
+              lx = gr.origin.x + 8;
+            }
+            if (barR >= S + 20) {
+              CGFloat hi = MIN(in.right, barR - S - 12);
+              rx = ((W - barR) + (W - hi)) / 2 - S / 2;
+            } else {
+              rx = CGRectGetMaxX(gr) - 8 - S;
+            }
             CGFloat y0 = in.top + 14;
             for (NSUInteger i = 0; i < _left.count; i++) _left[i].frame = CGRectMake(lx, y0 + i * (S + 10), S, S);
             for (NSUInteger i = 0; i < _right.count; i++) _right[i].frame = CGRectMake(rx, y0 + i * (S + 10), S, S);
           }
+          @end
+
+          // Fenster, das Beruehrungen ausserhalb der Tasten an das Spiel durchreicht
+          @interface TPassWindow : UIWindow
+          @end
+          @implementation TPassWindow
+          - (UIView *)hitTest:(CGPoint)p withEvent:(UIEvent *)e {
+            UIView *v = [super hitTest:p withEvent:e];
+            if (v == self || v == self.rootViewController.view) return nil;
+            return v;
+          }
+          @end
+
+          @interface TOverlayVC : UIViewController
+          @end
+          @implementation TOverlayVC
+          - (void)loadView { self.view = [[TOverlay alloc] initWithFrame:UIScreen.mainScreen.bounds]; }
+          - (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskLandscape; }
+          - (BOOL)prefersStatusBarHidden { return YES; }
           @end
 
           // ---------- Gesten ----------
@@ -258,15 +292,25 @@ jobs:
             }
           }
 
+          static void WinSize(SDL_WindowID id, float *w, float *h);
           static float ScreenW() { return (float)UIScreen.mainScreen.bounds.size.width; }
           static float ScreenH() { return (float)UIScreen.mainScreen.bounds.size.height; }
 
+          static void WinSize(SDL_WindowID id, float *w, float *h) {
+            int iw = 0, ih = 0;
+            SDL_Window *win = SDL_GetWindowFromID(id);
+            if (win && SDL_GetWindowSize(win, &iw, &ih) && iw > 0 && ih > 0) { *w = (float)iw; *h = (float)ih; }
+            else { *w = ScreenW(); *h = ScreenH(); }
+          }
+
           static void OnFingerDown(SDL_Event *e) {
+            float WW, WH;
+            WinSize(e->tfinger.windowID, &WW, &WH);
             g_fingers++;
             if (g_nf < 2) {
               g_f[g_nf].id = e->tfinger.fingerID;
-              g_f[g_nf].x = e->tfinger.x * ScreenW();
-              g_f[g_nf].y = e->tfinger.y * ScreenH();
+              g_f[g_nf].x = e->tfinger.x * WW;
+              g_f[g_nf].y = e->tfinger.y * WH;
               g_nf++;
             }
             if (g_nf == 2 && !g_two) {
@@ -285,10 +329,12 @@ jobs:
           }
 
           static void OnFingerMotion(SDL_Event *e) {
+            float WW, WH;
+            WinSize(e->tfinger.windowID, &WW, &WH);
             for (int i = 0; i < g_nf; i++) {
               if (g_f[i].id == e->tfinger.fingerID) {
-                g_f[i].x = e->tfinger.x * ScreenW();
-                g_f[i].y = e->tfinger.y * ScreenH();
+                g_f[i].x = e->tfinger.x * WW;
+                g_f[i].y = e->tfinger.y * WH;
               }
             }
             if (!(g_two && g_nf == 2)) return;
@@ -305,7 +351,7 @@ jobs:
             if (!g_twoMoved) return;
             if (g_mode == 0) {
               if (g_acc < 24) return;                                    // erst genug Bewegung abwarten
-              g_mode = (g_accZoom > 2.0f * g_accPan) ? 2 : 1;            // Zoom nur bei klarem Spreizen
+              g_mode = (g_accZoom > 1.3f * g_accPan) ? 2 : 1;            // Zoom bei Spreizen/Zusammenziehen
               if (g_mode == 2) { g_stepAcc = g_sumDD; dd = 0; }
               else { dx = 0; dy = 0; }
             }
@@ -425,10 +471,16 @@ jobs:
               AttachPad();
               SDL_GetEventFilter(&g_oldFilter, &g_oldUD);
               SDL_SetEventFilter(TouchFilter, nullptr);
-              TOverlay *o = [[TOverlay alloc] initWithFrame:w.bounds];
-              o.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-              [w addSubview:o];
-              g_overlay = o;
+              g_gameWin = w;
+              UIWindow *ow = w.windowScene ? [[TPassWindow alloc] initWithWindowScene:w.windowScene]
+                                           : [[TPassWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+              ow.windowLevel = UIWindowLevelAlert;
+              ow.backgroundColor = UIColor.clearColor;
+              TOverlayVC *vc = [[TOverlayVC alloc] init];
+              ow.rootViewController = vc;
+              ow.hidden = NO;
+              g_ovWin = ow;
+              g_overlay = (TOverlay *)vc.view;
               __block int ticks = 0;
               [NSTimer scheduledTimerWithTimeInterval:(1.0 / 30.0) repeats:YES block:^(NSTimer *t) {
                 if (g_axesActive && CACurrentMediaTime() - g_lastG > 0.06) ResetAxes();
