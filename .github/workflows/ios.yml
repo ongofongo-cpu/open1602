@@ -58,6 +58,8 @@ jobs:
           static const float kZoomStep = 28.0f;   // Zoom: Punkte Fingerabstand pro Zoomstufe
           static const double kHoldTime = 0.30;   // Sekunden bis Rechtsklick durch Halten
           static const float kMoveSlop = 10.0f;   // Punkte, ab denen Tippen zum Ziehen wird
+          static const CGFloat kSideInsetFactor = 0.5;  // Rand links/rechts: 0 = bis in die Ecken, 1 = voller Sicherheitsabstand (Kerbe/Ecken)
+          static const bool kShowDebug = false;   // Diagnose-Zeile oben im Bild
 
           // ---------- virtuelles Gamepad ----------
           static SDL_Joystick *g_joy = nullptr;
@@ -151,6 +153,7 @@ jobs:
             _dbg.textColor = UIColor.whiteColor;
             _dbg.backgroundColor = [UIColor colorWithWhite:0 alpha:0.55];
             _dbg.userInteractionEnabled = NO;
+            _dbg.hidden = !kShowDebug;
             [self addSubview:_dbg];
             return self;
           }
@@ -172,7 +175,7 @@ jobs:
               lx = (lo + barL) / 2 - S / 2;
               y0 = in.top + 14;
             } else {                                    // Spiel fuellt den Bildschirm: Tasten ins Bild, unter den Geldzaehler
-              lx = gr.origin.x + MIN(in.left, 60.0) + 8;
+              lx = gr.origin.x + 14;
               y0 = in.top + 56;
             }
             for (NSUInteger i = 0; i < _left.count; i++) _left[i].frame = CGRectMake(lx, y0 + i * (S + 10), S, S);
@@ -477,6 +480,14 @@ jobs:
             return nil;
           }
 
+          // Spielfenster: ganzer Bildschirm, links/rechts um einen Teil des Sicherheitsabstands eingerueckt
+          static CGRect TargetFrame() {
+            CGRect sb = UIScreen.mainScreen.bounds;
+            UIEdgeInsets in = g_overlay ? g_overlay.safeAreaInsets : UIEdgeInsetsZero;
+            CGFloat f = kSideInsetFactor;
+            return CGRectMake(in.left * f, 0, sb.size.width - (in.left + in.right) * f, sb.size.height);
+          }
+
           static void Poll(int n) {
             UIWindow *w = FindWindow();
             if (w && SDL_WasInit(SDL_INIT_VIDEO)) {
@@ -484,12 +495,6 @@ jobs:
               SDL_GetEventFilter(&g_oldFilter, &g_oldUD);
               SDL_SetEventFilter(TouchFilter, nullptr);
               g_gameWin = w;
-              {
-                int nw = 0;
-                SDL_Window **ws = SDL_GetWindows(&nw);
-                if (ws && nw > 0) SDL_SetWindowFullscreen(ws[0], true);   // wie F11: Spielfenster auf den ganzen Bildschirm
-                SDL_free(ws);
-              }
               UIWindow *ow = w.windowScene ? [[TPassWindow alloc] initWithWindowScene:w.windowScene]
                                            : [[TPassWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
               ow.windowLevel = UIWindowLevelAlert;
@@ -504,12 +509,14 @@ jobs:
                 if (g_axesActive && CACurrentMediaTime() - g_lastG > 0.06) ResetAxes();
                 ServicePulse();
                 ++ticks;
-                if (ticks % 30 == 0) {
-                  CGRect sb = UIScreen.mainScreen.bounds;
-                  if (g_gameWin && !CGRectEqualToRect(g_gameWin.frame, sb)) g_gameWin.frame = sb;   // notfalls direkt auf Bildschirmgroesse
-                  [g_overlay setNeedsLayout];
+                if (ticks % 10 == 0) {
+                  CGRect tf = TargetFrame();
+                  if (g_gameWin && !CGRectEqualToRect(g_gameWin.frame, tf)) {
+                    g_gameWin.frame = tf;
+                    [g_overlay setNeedsLayout];
+                  }
                 }
-                if (ticks % 3 == 0) {
+                if (kShowDebug && ticks % 3 == 0) {
                   CGRect sb = UIScreen.mainScreen.bounds, gf = g_gameWin.frame, of = g_ovWin.frame;
                   UIEdgeInsets in = g_overlay.safeAreaInsets;
                   int nw = 0, sw = 0, sh = 0, pw = 0, ph = 0;
@@ -554,6 +561,13 @@ jobs:
           # Ohne Startbildschirm-Eintrag startet iOS die App im 480x320-Kompatibilitaetsmodus
           /usr/libexec/PlistBuddy -c "Delete :UILaunchScreen" "$APP/Info.plist" 2>/dev/null || true
           /usr/libexec/PlistBuddy -c "Add :UILaunchScreen dict" "$APP/Info.plist"
+          # iPad: als universelle App starten (sonst laeuft sie im iPhone-Zoommodus)
+          PB="/usr/libexec/PlistBuddy"
+          for K in UIDeviceFamily UISupportedInterfaceOrientations~ipad; do $PB -c "Delete :$K" "$APP/Info.plist" 2>/dev/null || true; done
+          $PB -c "Add :UIDeviceFamily array" -c "Add :UIDeviceFamily:0 integer 1" -c "Add :UIDeviceFamily:1 integer 2" "$APP/Info.plist"
+          $PB -c "Add :UISupportedInterfaceOrientations~ipad array" -c "Add :UISupportedInterfaceOrientations~ipad:0 string UIInterfaceOrientationLandscapeLeft" -c "Add :UISupportedInterfaceOrientations~ipad:1 string UIInterfaceOrientationLandscapeRight" "$APP/Info.plist"
+          $PB -c "Delete :UIRequiresFullScreen" "$APP/Info.plist" 2>/dev/null || true
+          $PB -c "Add :UIRequiresFullScreen bool true" "$APP/Info.plist"
           mkdir Payload
           cp -R "$APP" Payload/
           zip -qr Open1602-unsigned.ipa Payload
