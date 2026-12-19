@@ -551,6 +551,9 @@ jobs:
           test -n "$APP" || { echo "Keine .app gefunden"; exit 1; }
           plutil -replace UIFileSharingEnabled -bool true "$APP/Info.plist"
           plutil -replace LSSupportsOpeningDocumentsInPlace -bool true "$APP/Info.plist"
+          # Ohne Startbildschirm-Eintrag startet iOS die App im 480x320-Kompatibilitaetsmodus
+          /usr/libexec/PlistBuddy -c "Delete :UILaunchScreen" "$APP/Info.plist" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :UILaunchScreen dict" "$APP/Info.plist"
           mkdir Payload
           cp -R "$APP" Payload/
           zip -qr Open1602-unsigned.ipa Payload
