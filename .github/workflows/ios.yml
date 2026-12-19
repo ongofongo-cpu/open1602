@@ -55,7 +55,7 @@ jobs:
           //  Zwei Finger spreizen/zusammenziehen = Zoom. Tasten am Rand: Menue, Esc, Drehen.
 
           static const float kPanGain = 0.12f;    // Kartenverschieben: Staerke pro Punkt Fingerbewegung
-          static const float kZoomGain = 0.15f;   // Zoom: Staerke pro Punkt Abstandsaenderung
+          static const float kZoomStep = 28.0f;   // Zoom: Punkte Fingerabstand pro Zoomstufe
           static const double kHoldTime = 0.30;   // Sekunden bis Rechtsklick durch Halten
           static const float kMoveSlop = 10.0f;   // Punkte, ab denen Tippen zum Ziehen wird
 
@@ -84,6 +84,29 @@ jobs:
             if (id) g_joy = SDL_OpenJoystick(id);
             SetTrigger(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 0);
             SetTrigger(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 0);
+          }
+
+          // ---------- Spielflaeche ----------
+          // Liest die echte Spielflaeche (ohne schwarze Streifen) aus dem SDL-Renderer.
+          static bool GameRect(CGRect *out) {
+            bool ok = false;
+            int n = 0;
+            SDL_Window **ws = SDL_GetWindows(&n);
+            if (ws && n > 0) {
+              SDL_Renderer *rd = SDL_GetRenderer(ws[0]);
+              if (rd) {
+                SDL_FRect fr;
+                int ow = 0, oh = 0, ww = 0, wh = 0;
+                if (SDL_GetRenderLogicalPresentationRect(rd, &fr) && SDL_GetRenderOutputSize(rd, &ow, &oh) &&
+                    SDL_GetWindowSize(ws[0], &ww, &wh) && ow > 0 && fr.w > 0) {
+                  float s = (float)ww / (float)ow;
+                  *out = CGRectMake(fr.x * s, fr.y * s, fr.w * s, fr.h * s);
+                  ok = true;
+                }
+              }
+            }
+            SDL_free(ws);
+            return ok;
           }
 
           // ---------- Bildschirmtasten ----------
@@ -154,13 +177,22 @@ jobs:
             [super layoutSubviews];
             UIEdgeInsets in = self.safeAreaInsets;
             CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
-            CGFloat availW = W - in.left - in.right, availH = H - in.top - in.bottom;
-            CGFloat vw = MIN(availW, availH * 1.5);      // Spielflaeche im Seitenverhaeltnis 3:2
-            CGFloat bar = (W - vw) / 2;                  // Breite des schwarzen Streifens
-            const CGFloat S = 46;
-            CGFloat lx = in.left + 8, rx = W - in.right - 8 - S;
-            if (bar - in.left >= S + 16) lx = (in.left + bar) / 2 - S / 2;
-            if (bar - in.right >= S + 16) rx = (W - bar + W - in.right) / 2 - S / 2;
+            CGFloat barL, barR;
+            CGRect gr;
+            if (GameRect(&gr) && gr.size.width < W * 0.95) {
+              barL = gr.origin.x;
+              barR = W - CGRectGetMaxX(gr);
+            } else {
+              CGFloat vw = MIN(W - in.left - in.right, (H - in.top - in.bottom) * 1.5) * 0.97;
+              barL = barR = (W - vw) / 2;
+            }
+            CGFloat loL = in.left, hiL = barL - 6;
+            CGFloat loR = W - barR + 6, hiR = W - in.right;
+            CGFloat S = MIN(44.0, MIN(hiL - loL, hiR - loR));
+            if (S < 30) S = 30;
+            CGFloat lx = (loL + hiL) / 2 - S / 2, rx = (loR + hiR) / 2 - S / 2;
+            if (hiL - loL < 30) lx = 4;
+            if (hiR - loR < 30) rx = W - 4 - S;
             CGFloat y0 = in.top + 14;
             for (NSUInteger i = 0; i < _left.count; i++) _left[i].frame = CGRectMake(lx, y0 + i * (S + 10), S, S);
             for (NSUInteger i = 0; i < _right.count; i++) _right[i].frame = CGRectMake(rx, y0 + i * (S + 10), S, S);
@@ -191,6 +223,14 @@ jobs:
           static float g_acc = 0;
           static double g_lastG = 0;
           static bool g_axesActive = false;
+          static int g_mode = 0;             // 0 offen, 1 Verschieben, 2 Zoomen (pro Geste gesperrt)
+          static float g_accPan = 0, g_accZoom = 0, g_stepAcc = 0;
+          // Zoomstufen als kurze Trigger-Impulse
+          static int g_pending = 0;          // offene Zoomstufen (+ rein, - raus)
+          static bool g_pulsing = false;
+          static int g_pulseAxis = SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
+          static double g_pulseEnd = 0, g_gap = 0;
+          static TOverlay *g_overlay = nil;
 
           static void Inject(SDL_EventType t, float x, float y, int btn) {
             SDL_Event ev;
@@ -225,9 +265,23 @@ jobs:
           static void ResetAxes() {
             SetAxis(SDL_GAMEPAD_AXIS_RIGHTX, 0);
             SetAxis(SDL_GAMEPAD_AXIS_RIGHTY, 0);
-            SetTrigger(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 0);
-            SetTrigger(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 0);
             g_axesActive = false;
+          }
+
+          static void ServicePulse() {
+            double now = CACurrentMediaTime();
+            if (g_pulsing && now >= g_pulseEnd) {
+              SetTrigger(g_pulseAxis, 0);
+              g_pulsing = false;
+              g_gap = now + 0.06;
+            }
+            if (!g_pulsing && g_pending != 0 && now >= g_gap) {
+              g_pulseAxis = g_pending > 0 ? SDL_GAMEPAD_AXIS_RIGHT_TRIGGER : SDL_GAMEPAD_AXIS_LEFT_TRIGGER;
+              g_pending += (g_pending > 0) ? -1 : 1;
+              SetTrigger(g_pulseAxis, 1);
+              g_pulsing = true;
+              g_pulseEnd = now + 0.10;
+            }
           }
 
           static float ScreenW() { return (float)UIScreen.mainScreen.bounds.size.width; }
@@ -245,6 +299,8 @@ jobs:
               g_two = true;
               g_twoMoved = false;
               g_acc = 0;
+              g_mode = 0;
+              g_accPan = g_accZoom = g_stepAcc = 0;
               g_twoT = CACurrentMediaTime();
               g_pcx = g_twoX = (g_f[0].x + g_f[1].x) / 2;
               g_pcy = g_twoY = (g_f[0].y + g_f[1].y) / 2;
@@ -266,28 +322,42 @@ jobs:
             float d = hypotf(g_f[0].x - g_f[1].x, g_f[0].y - g_f[1].y);
             float dx = cx - g_pcx, dy = cy - g_pcy, dd = d - g_pd;
             g_pcx = cx; g_pcy = cy; g_pd = d;
-            g_acc += hypotf(dx, dy) + fabsf(dd);
+            float mv = hypotf(dx, dy);
+            g_acc += mv + fabsf(dd);
+            g_accPan += mv;
+            g_accZoom += fabsf(dd);
             if (g_acc > 12) g_twoMoved = true;
             if (!g_twoMoved) return;
-            float px = -dx * kPanGain, py = -dy * kPanGain;
-            if (px > 1) px = 1;
-            if (px < -1) px = -1;
-            if (py > 1) py = 1;
-            if (py < -1) py = -1;
-            SetAxis(SDL_GAMEPAD_AXIS_RIGHTX, (int)(px * 32767));
-            SetAxis(SDL_GAMEPAD_AXIS_RIGHTY, (int)(py * 32767));
-            float z = dd * kZoomGain;
-            if (fabsf(dd) < 0.3f) z = 0;
-            SetTrigger(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, z > 0 ? z : 0);   // spreizen = heranzoomen
-            SetTrigger(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, z < 0 ? -z : 0);   // zusammenziehen = herauszoomen
-            g_lastG = CACurrentMediaTime();
-            g_axesActive = true;
+            if (g_mode == 0) g_mode = (g_accZoom >= g_accPan) ? 2 : 1;   // Geste auf eine Art festlegen
+            if (g_mode == 1) {
+              float px = -dx * kPanGain, py = -dy * kPanGain;
+              if (px > 1) px = 1;
+              if (px < -1) px = -1;
+              if (py > 1) py = 1;
+              if (py < -1) py = -1;
+              SetAxis(SDL_GAMEPAD_AXIS_RIGHTX, (int)(px * 32767));
+              SetAxis(SDL_GAMEPAD_AXIS_RIGHTY, (int)(py * 32767));
+              g_lastG = CACurrentMediaTime();
+              g_axesActive = true;
+            } else {
+              g_stepAcc += dd;
+              while (g_stepAcc > kZoomStep) {
+                g_stepAcc -= kZoomStep;
+                if (g_pending < 0) g_pending = 0; else if (g_pending < 2) g_pending++;
+              }
+              while (g_stepAcc < -kZoomStep) {
+                g_stepAcc += kZoomStep;
+                if (g_pending > 0) g_pending = 0; else if (g_pending > -2) g_pending--;
+              }
+              ServicePulse();
+            }
           }
 
           static void OnFingerUp(SDL_Event *e) {
             if (g_two) {
               if (!g_twoMoved && CACurrentMediaTime() - g_twoT < 0.35) Click(g_twoX, g_twoY, SDL_BUTTON_RIGHT);
               g_two = false;
+              g_pending = 0;
               ResetAxes();
             }
             for (int i = 0; i < g_nf; i++) {
@@ -378,8 +448,12 @@ jobs:
               TOverlay *o = [[TOverlay alloc] initWithFrame:w.bounds];
               o.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
               [w addSubview:o];
+              g_overlay = o;
+              __block int ticks = 0;
               [NSTimer scheduledTimerWithTimeInterval:(1.0 / 30.0) repeats:YES block:^(NSTimer *t) {
                 if (g_axesActive && CACurrentMediaTime() - g_lastG > 0.06) ResetAxes();
+                ServicePulse();
+                if (++ticks % 30 == 0) [g_overlay setNeedsLayout];
               }];
               return;
             }
