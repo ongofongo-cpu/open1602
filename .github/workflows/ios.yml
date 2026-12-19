@@ -54,7 +54,7 @@ jobs:
           //  Zweifinger-Tippen = Rechtsklick, Zweifinger-Wischen = Karte verschieben,
           //  Zwei Finger spreizen/zusammenziehen = Zoom. Tasten am Rand: Menue, Esc, Drehen.
 
-          static const float kPanGain = 0.12f;    // Kartenverschieben: Staerke pro Punkt Fingerbewegung
+          static const float kPanGain = 0.20f;    // Kartenverschieben: Staerke pro Punkt Fingerbewegung
           static const float kZoomStep = 28.0f;   // Zoom: Punkte Fingerabstand pro Zoomstufe
           static const double kHoldTime = 0.30;   // Sekunden bis Rechtsklick durch Halten
           static const float kMoveSlop = 10.0f;   // Punkte, ab denen Tippen zum Ziehen wird
@@ -84,29 +84,6 @@ jobs:
             if (id) g_joy = SDL_OpenJoystick(id);
             SetTrigger(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 0);
             SetTrigger(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 0);
-          }
-
-          // ---------- Spielflaeche ----------
-          // Liest die echte Spielflaeche (ohne schwarze Streifen) aus dem SDL-Renderer.
-          static bool GameRect(CGRect *out) {
-            bool ok = false;
-            int n = 0;
-            SDL_Window **ws = SDL_GetWindows(&n);
-            if (ws && n > 0) {
-              SDL_Renderer *rd = SDL_GetRenderer(ws[0]);
-              if (rd) {
-                SDL_FRect fr;
-                int ow = 0, oh = 0, ww = 0, wh = 0;
-                if (SDL_GetRenderLogicalPresentationRect(rd, &fr) && SDL_GetRenderOutputSize(rd, &ow, &oh) &&
-                    SDL_GetWindowSize(ws[0], &ww, &wh) && ow > 0 && fr.w > 0) {
-                  float s = (float)ww / (float)ow;
-                  *out = CGRectMake(fr.x * s, fr.y * s, fr.w * s, fr.h * s);
-                  ok = true;
-                }
-              }
-            }
-            SDL_free(ws);
-            return ok;
           }
 
           // ---------- Bildschirmtasten ----------
@@ -176,23 +153,11 @@ jobs:
           - (void)layoutSubviews {
             [super layoutSubviews];
             UIEdgeInsets in = self.safeAreaInsets;
-            CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
-            CGFloat barL, barR;
-            CGRect gr;
-            if (GameRect(&gr) && gr.size.width < W * 0.95) {
-              barL = gr.origin.x;
-              barR = W - CGRectGetMaxX(gr);
-            } else {
-              CGFloat vw = MIN(W - in.left - in.right, (H - in.top - in.bottom) * 1.5) * 0.97;
-              barL = barR = (W - vw) / 2;
-            }
-            CGFloat loL = in.left, hiL = barL - 6;
-            CGFloat loR = W - barR + 6, hiR = W - in.right;
-            CGFloat S = MIN(44.0, MIN(hiL - loL, hiR - loR));
-            if (S < 30) S = 30;
-            CGFloat lx = (loL + hiL) / 2 - S / 2, rx = (loR + hiR) / 2 - S / 2;
-            if (hiL - loL < 30) lx = 4;
-            if (hiR - loR < 30) rx = W - 4 - S;
+            CGFloat W = self.bounds.size.width;
+            const CGFloat S = 44;
+            // ganz aussen am Rand, damit die Tasten sicher auf den schwarzen Streifen liegen
+            CGFloat lx = MIN(in.left, 60.0) + 8;
+            CGFloat rx = W - MIN(in.right, 60.0) - 8 - S;
             CGFloat y0 = in.top + 14;
             for (NSUInteger i = 0; i < _left.count; i++) _left[i].frame = CGRectMake(lx, y0 + i * (S + 10), S, S);
             for (NSUInteger i = 0; i < _right.count; i++) _right[i].frame = CGRectMake(rx, y0 + i * (S + 10), S, S);
@@ -224,7 +189,7 @@ jobs:
           static double g_lastG = 0;
           static bool g_axesActive = false;
           static int g_mode = 0;             // 0 offen, 1 Verschieben, 2 Zoomen (pro Geste gesperrt)
-          static float g_accPan = 0, g_accZoom = 0, g_stepAcc = 0;
+          static float g_accPan = 0, g_accZoom = 0, g_stepAcc = 0, g_sumDD = 0;
           // Zoomstufen als kurze Trigger-Impulse
           static int g_pending = 0;          // offene Zoomstufen (+ rein, - raus)
           static bool g_pulsing = false;
@@ -268,6 +233,15 @@ jobs:
             g_axesActive = false;
           }
 
+          // Stick-Wert mit Ausgleich der Totzone des Spiels (kleine Bewegungen kommen sonst nicht an)
+          static int PanOut(float v) {
+            float a = fabsf(v);
+            if (a < 0.02f) return 0;
+            a = 0.30f + 0.70f * a;
+            if (a > 1) a = 1;
+            return (int)(copysignf(a, v) * 32767.0f);
+          }
+
           static void ServicePulse() {
             double now = CACurrentMediaTime();
             if (g_pulsing && now >= g_pulseEnd) {
@@ -300,7 +274,7 @@ jobs:
               g_twoMoved = false;
               g_acc = 0;
               g_mode = 0;
-              g_accPan = g_accZoom = g_stepAcc = 0;
+              g_accPan = g_accZoom = g_stepAcc = g_sumDD = 0;
               g_twoT = CACurrentMediaTime();
               g_pcx = g_twoX = (g_f[0].x + g_f[1].x) / 2;
               g_pcy = g_twoY = (g_f[0].y + g_f[1].y) / 2;
@@ -326,17 +300,23 @@ jobs:
             g_acc += mv + fabsf(dd);
             g_accPan += mv;
             g_accZoom += fabsf(dd);
+            g_sumDD += dd;
             if (g_acc > 12) g_twoMoved = true;
             if (!g_twoMoved) return;
-            if (g_mode == 0) g_mode = (g_accZoom >= g_accPan) ? 2 : 1;   // Geste auf eine Art festlegen
+            if (g_mode == 0) {
+              if (g_acc < 24) return;                                    // erst genug Bewegung abwarten
+              g_mode = (g_accZoom > 2.0f * g_accPan) ? 2 : 1;            // Zoom nur bei klarem Spreizen
+              if (g_mode == 2) { g_stepAcc = g_sumDD; dd = 0; }
+              else { dx = 0; dy = 0; }
+            }
             if (g_mode == 1) {
               float px = -dx * kPanGain, py = -dy * kPanGain;
               if (px > 1) px = 1;
               if (px < -1) px = -1;
               if (py > 1) py = 1;
               if (py < -1) py = -1;
-              SetAxis(SDL_GAMEPAD_AXIS_RIGHTX, (int)(px * 32767));
-              SetAxis(SDL_GAMEPAD_AXIS_RIGHTY, (int)(py * 32767));
+              SetAxis(SDL_GAMEPAD_AXIS_RIGHTX, PanOut(px));
+              SetAxis(SDL_GAMEPAD_AXIS_RIGHTY, PanOut(py));
               g_lastG = CACurrentMediaTime();
               g_axesActive = true;
             } else {
