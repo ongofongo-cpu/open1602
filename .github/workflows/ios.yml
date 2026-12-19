@@ -133,8 +133,9 @@ jobs:
 
           @interface TOverlay : UIView {
             NSArray<TKey *> *_left;
-            NSArray<TKey *> *_right;
+            UILabel *_dbg;
           }
+          - (void)setDebugText:(NSString *)t;
           @end
 
           @implementation TOverlay
@@ -143,12 +144,17 @@ jobs:
             self.backgroundColor = UIColor.clearColor;
             _left = @[ [[TKey alloc] initWithTitle:@"Menü" code:SDL_GAMEPAD_BUTTON_START],
                        [[TKey alloc] initWithTitle:@"Esc" code:SDL_GAMEPAD_BUTTON_EAST] ];
-            _right = @[ [[TKey alloc] initWithTitle:@"↺" code:SDL_GAMEPAD_BUTTON_LEFT_SHOULDER],
-                        [[TKey alloc] initWithTitle:@"↻" code:SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER] ];
             for (TKey *k in _left) [self addSubview:k];
-            for (TKey *k in _right) [self addSubview:k];
+            _dbg = [[UILabel alloc] initWithFrame:CGRectZero];
+            _dbg.numberOfLines = 3;
+            _dbg.font = [UIFont monospacedSystemFontOfSize:9 weight:UIFontWeightRegular];
+            _dbg.textColor = UIColor.whiteColor;
+            _dbg.backgroundColor = [UIColor colorWithWhite:0 alpha:0.55];
+            _dbg.userInteractionEnabled = NO;
+            [self addSubview:_dbg];
             return self;
           }
+          - (void)setDebugText:(NSString *)t { _dbg.text = t; }
           - (UIView *)hitTest:(CGPoint)p withEvent:(UIEvent *)e {
             UIView *v = [super hitTest:p withEvent:e];
             return (v == self) ? nil : v;
@@ -157,25 +163,20 @@ jobs:
             [super layoutSubviews];
             UIEdgeInsets in = self.safeAreaInsets;
             CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
-            CGRect gr = g_gameWin ? g_gameWin.frame : CGRectMake(0, 0, W, H);   // Spielbild in Bildschirmkoordinaten
+            CGRect gr = g_gameWin ? g_gameWin.frame : CGRectMake(0, 0, W, H);   // Spielfenster in Bildschirmkoordinaten
             const CGFloat S = 44;
-            CGFloat barL = gr.origin.x, barR = W - CGRectGetMaxX(gr);
-            CGFloat lx, rx;
-            if (barL >= S + 20) {
+            CGFloat barL = gr.origin.x;
+            CGFloat lx, y0;
+            if (barL >= S + 20) {                       // schwarzer Streifen links vorhanden
               CGFloat lo = MIN(in.left, barL - S - 12);
               lx = (lo + barL) / 2 - S / 2;
-            } else {
-              lx = gr.origin.x + 8;
+              y0 = in.top + 14;
+            } else {                                    // Spiel fuellt den Bildschirm: Tasten ins Bild, unter den Geldzaehler
+              lx = gr.origin.x + MIN(in.left, 60.0) + 8;
+              y0 = in.top + 56;
             }
-            if (barR >= S + 20) {
-              CGFloat hi = MIN(in.right, barR - S - 12);
-              rx = ((W - barR) + (W - hi)) / 2 - S / 2;
-            } else {
-              rx = CGRectGetMaxX(gr) - 8 - S;
-            }
-            CGFloat y0 = in.top + 14;
             for (NSUInteger i = 0; i < _left.count; i++) _left[i].frame = CGRectMake(lx, y0 + i * (S + 10), S, S);
-            for (NSUInteger i = 0; i < _right.count; i++) _right[i].frame = CGRectMake(rx, y0 + i * (S + 10), S, S);
+            _dbg.frame = CGRectMake(W / 2 - 260, in.top + 2, 520, 36);
           }
           @end
 
@@ -219,6 +220,7 @@ jobs:
           static double g_twoT = 0;
           static float g_twoX = 0, g_twoY = 0;     // Mittelpunkt beim Start
           static float g_pcx = 0, g_pcy = 0, g_pd = 0;  // vorheriger Mittelpunkt und Abstand
+          static Finger g_sp[2];
           static float g_acc = 0;
           static double g_lastG = 0;
           static bool g_axesActive = false;
@@ -323,6 +325,8 @@ jobs:
               g_pcx = g_twoX = (g_f[0].x + g_f[1].x) / 2;
               g_pcy = g_twoY = (g_f[0].y + g_f[1].y) / 2;
               g_pd = hypotf(g_f[0].x - g_f[1].x, g_f[0].y - g_f[1].y);
+              g_sp[0] = g_f[0];
+              g_sp[1] = g_f[1];
               if (g_ms == MS_DRAGGING) Inject(SDL_EVENT_MOUSE_BUTTON_UP, g_cx, g_cy, SDL_BUTTON_LEFT);
               if (g_ms == MS_PENDING || g_ms == MS_DRAGGING) g_ms = MS_CANCELLED;
             }
@@ -351,7 +355,15 @@ jobs:
             if (!g_twoMoved) return;
             if (g_mode == 0) {
               if (g_acc < 24) return;                                    // erst genug Bewegung abwarten
-              g_mode = (g_accZoom > 1.3f * g_accPan) ? 2 : 1;            // Zoom bei Spreizen/Zusammenziehen
+              float v0x = g_f[0].x - g_sp[0].x, v0y = g_f[0].y - g_sp[0].y;
+              float v1x = g_f[1].x - g_sp[1].x, v1y = g_f[1].y - g_sp[1].y;
+              float m0 = hypotf(v0x, v0y), m1 = hypotf(v1x, v1y);
+              if (m0 > 5 && m1 > 5) {
+                float c = (v0x * v1x + v0y * v1y) / (m0 * m1);           // gleiche Richtung = Verschieben, gegenlaeufig = Zoom
+                g_mode = (c > 0) ? 1 : 2;
+              } else {
+                g_mode = (g_accZoom > g_accPan) ? 2 : 1;
+              }
               if (g_mode == 2) { g_stepAcc = g_sumDD; dd = 0; }
               else { dx = 0; dy = 0; }
             }
@@ -472,6 +484,12 @@ jobs:
               SDL_GetEventFilter(&g_oldFilter, &g_oldUD);
               SDL_SetEventFilter(TouchFilter, nullptr);
               g_gameWin = w;
+              {
+                int nw = 0;
+                SDL_Window **ws = SDL_GetWindows(&nw);
+                if (ws && nw > 0) SDL_SetWindowFullscreen(ws[0], true);   // wie F11: Spielfenster auf den ganzen Bildschirm
+                SDL_free(ws);
+              }
               UIWindow *ow = w.windowScene ? [[TPassWindow alloc] initWithWindowScene:w.windowScene]
                                            : [[TPassWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
               ow.windowLevel = UIWindowLevelAlert;
@@ -485,7 +503,26 @@ jobs:
               [NSTimer scheduledTimerWithTimeInterval:(1.0 / 30.0) repeats:YES block:^(NSTimer *t) {
                 if (g_axesActive && CACurrentMediaTime() - g_lastG > 0.06) ResetAxes();
                 ServicePulse();
-                if (++ticks % 30 == 0) [g_overlay setNeedsLayout];
+                ++ticks;
+                if (ticks % 30 == 0) {
+                  CGRect sb = UIScreen.mainScreen.bounds;
+                  if (g_gameWin && !CGRectEqualToRect(g_gameWin.frame, sb)) g_gameWin.frame = sb;   // notfalls direkt auf Bildschirmgroesse
+                  [g_overlay setNeedsLayout];
+                }
+                if (ticks % 3 == 0) {
+                  CGRect sb = UIScreen.mainScreen.bounds, gf = g_gameWin.frame, of = g_ovWin.frame;
+                  UIEdgeInsets in = g_overlay.safeAreaInsets;
+                  int nw = 0, sw = 0, sh = 0, pw = 0, ph = 0;
+                  SDL_Window **ws = SDL_GetWindows(&nw);
+                  if (ws && nw > 0) { SDL_GetWindowSize(ws[0], &sw, &sh); SDL_GetWindowSizeInPixels(ws[0], &pw, &ph); }
+                  SDL_free(ws);
+                  [g_overlay setDebugText:[NSString stringWithFormat:
+                    @"mode=%d fingers=%d two=%d  screen=%.0fx%.0f\ngame=%.0f,%.0f %.0fx%.0f  overlay=%.0f,%.0f %.0fx%.0f\nsdl=%dx%d px=%dx%d  insets L%.0f R%.0f T%.0f B%.0f",
+                    g_mode, g_fingers, g_two ? 1 : 0, sb.size.width, sb.size.height,
+                    gf.origin.x, gf.origin.y, gf.size.width, gf.size.height,
+                    of.origin.x, of.origin.y, of.size.width, of.size.height,
+                    sw, sh, pw, ph, in.left, in.right, in.top, in.bottom]];
+                }
               }];
               return;
             }
